@@ -9,6 +9,7 @@ from datetime import UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from Crypto.Cipher import AES
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.ezviz_rtsp import live
@@ -210,6 +211,46 @@ def test_rtp_plays_when_the_info_packet_names_another_payload_type() -> None:
     out = rtp.feed(_rtp(_hevc(19), seq=2))
     assert out and out[0][1] is True, "the IDR is still routed and flagged"
     assert rtp.codec == "hevc"
+
+
+_SPS = bytes.fromhex("674d001f8d8d402802dd37010101400002ee000057e401")
+_PPS = bytes.fromhex("68ee3880")
+_IDR = b"\x65\x88\x80" + bytes(range(1, 62))
+_KEY = "ABCDEF"
+
+
+def _encrypt(data: bytes) -> bytes:
+    """``data`` with its whole AES blocks encrypted, the way the cameras do it."""
+    size = len(data) // 16 * 16
+    cipher = AES.new(_KEY.encode().ljust(16, b"\0"), AES.MODE_ECB)
+    return cipher.encrypt(data[:size]) + data[size:]
+
+
+def _play(nals: list[bytes]) -> tuple[RtpToPs, bytes, list[bool]]:
+    rtp = RtpToPs(_KEY)
+    ps, keyframes = b"", []
+    for seq, nal in enumerate(nals, 1):
+        for pack, keyframe in rtp.feed(_rtp(nal, seq=seq)):
+            ps += pack
+            keyframes.append(keyframe)
+    return rtp, ps, keyframes
+
+
+def test_an_h264_rtp_relay_with_a_doubled_header_is_unwrapped() -> None:
+    # The C6N sends the NAL header in the clear, then the whole NAL, header
+    # included, encrypted: without the cut every NAL starts with two headers.
+    rtp, ps, keyframes = _play([nal[:1] + _encrypt(nal) for nal in (_SPS, _PPS, _IDR)])
+    assert rtp.codec == "h264"
+    for nal in (_SPS, _PPS, _IDR):
+        assert b"\x00\x00\x01" + nal in ps
+    assert any(keyframes)
+
+
+def test_an_h264_rtp_relay_with_one_header_is_left_alone() -> None:
+    rtp, ps, _ = _play([nal[:1] + _encrypt(nal[1:]) for nal in (_SPS, _PPS, _IDR)])
+    assert rtp.codec == "h264"
+    for nal in (_SPS, _PPS, _IDR):
+        assert b"\x00\x00\x01" + nal in ps
 
 
 async def test_a_rtp_relay_plays_through_the_live_stream(upstream) -> None:

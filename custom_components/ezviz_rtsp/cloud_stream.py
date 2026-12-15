@@ -39,6 +39,7 @@ _DEFAULT_CODEC = "hevc"
 # RTP video NAL types that can open a decodable group of pictures.
 _KEYFRAMES = {"hevc": frozenset({16, 17, 18, 19, 20, 21}), "h264": frozenset({5})}
 _ANNEX_B = b"\x00\x00\x00\x01"
+_H264_SPS = 7
 
 
 class LiveSource:
@@ -242,6 +243,7 @@ class RtpToPs:
     def __init__(self, code: str | None) -> None:
         self._code = code
         self._loaded = False
+        self._doubled_header = False
         self.codec = _DEFAULT_CODEC
 
     def feed(self, data: bytes) -> list[tuple[bytes, bool]]:
@@ -317,7 +319,7 @@ class RtpToPs:
             if not nal:
                 continue
             if self._code:
-                nal = self._decrypt_nal(nal)
+                nal = self._single_header(self._decrypt_nal(nal))
             keyframe = _is_keyframe(nal, self.codec)
             done.extend((pack, keyframe) for pack in self._muxer.video(packet.timestamp, nal))
         return done
@@ -376,6 +378,19 @@ class RtpToPs:
         pes = b"\x00\x00\x01\xe0\x00\x00\x80\x00\x00" + _ANNEX_B + nal
         clear = decrypt_hikvision_ps_video(pes, self._code, nalu_header_size=header_size)
         return clear[9:][len(_ANNEX_B) :]
+
+    def _single_header(self, nal: bytes) -> bytes:
+        """Drop the clear copy of the header some H.264 cameras send first.
+
+        The C6N encrypts the whole NAL, header included, and puts the header in
+        front of it once more in the clear. The SPS tells: its second byte is the
+        profile, and 0x67, the SPS header itself, is no H.264 profile.
+        """
+        if self.codec != "h264" or len(nal) < 2:
+            return nal
+        if nal[0] & 0x1F == _H264_SPS:
+            self._doubled_header = nal[1] == nal[0]
+        return nal[1:] if self._doubled_header else nal
 
 
 def _is_keyframe(nal: bytes, codec: str) -> bool:
