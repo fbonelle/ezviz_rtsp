@@ -226,14 +226,36 @@ def _encrypt(data: bytes) -> bytes:
     return cipher.encrypt(data[:size]) + data[size:]
 
 
-def _play(nals: list[bytes]) -> tuple[RtpToPs, bytes, list[bool]]:
+def _play_packets(packets: list[bytes]) -> tuple[RtpToPs, bytes, list[bool]]:
     rtp = RtpToPs(_KEY)
     ps, keyframes = b"", []
-    for seq, nal in enumerate(nals, 1):
-        for pack, keyframe in rtp.feed(_rtp(nal, seq=seq)):
+    for packet in packets:
+        for pack, keyframe in rtp.feed(packet):
             ps += pack
             keyframes.append(keyframe)
     return rtp, ps, keyframes
+
+
+def _play(nals: list[bytes]) -> tuple[RtpToPs, bytes, list[bool]]:
+    return _play_packets([_rtp(nal, seq=seq) for seq, nal in enumerate(nals, 1)])
+
+
+def _fu_a(nal: bytes, *, seq: int, ts: int = 90000, chunk: int = 32) -> list[bytes]:
+    """Fragment one H.264 NAL into RTP FU-A packets."""
+    indicator = (nal[0] & 0xE0) | 28
+    nal_type = nal[0] & 0x1F
+    body = nal[1:]
+    packets = []
+    for start in range(0, len(body), chunk):
+        end = start + chunk
+        fu_header = nal_type
+        if start == 0:
+            fu_header |= 0x80
+        if end >= len(body):
+            fu_header |= 0x40
+        packets.append(_rtp(bytes([indicator, fu_header]) + body[start:end], seq=seq, ts=ts))
+        seq += 1
+    return packets
 
 
 def test_an_h264_rtp_relay_with_a_doubled_header_is_unwrapped() -> None:
@@ -251,6 +273,31 @@ def test_an_h264_rtp_relay_with_one_header_is_left_alone() -> None:
     assert rtp.codec == "h264"
     for nal in (_SPS, _PPS, _IDR):
         assert b"\x00\x00\x01" + nal in ps
+
+
+def test_a_fragmented_idr_with_a_doubled_header_is_unwrapped() -> None:
+    # A real IDR is larger than one RTP packet and travels FU-A fragmented;
+    # the reassembled NAL still has the header twice and must lose one copy.
+    wire = [nal[:1] + _encrypt(nal) for nal in (_SPS, _PPS, _IDR)]
+    packets = [
+        _rtp(wire[0], seq=1),
+        _rtp(wire[1], seq=2),
+        *_fu_a(wire[2], seq=3),
+    ]
+    rtp, ps, keyframes = _play_packets(packets)
+    assert rtp.codec == "h264"
+    for nal in (_SPS, _PPS, _IDR):
+        assert b"\x00\x00\x01" + nal in ps
+    assert any(keyframes)
+
+
+def test_an_encrypted_hevc_rtp_relay_is_left_alone() -> None:
+    nal = _hevc(19, bytes(range(1, 65)))
+    packet = _rtp(nal[:2] + _encrypt(nal[2:]))
+    rtp, ps, keyframes = _play_packets([packet])
+    assert rtp.codec == "hevc"
+    assert b"\x00\x00\x01" + nal in ps
+    assert any(keyframes)
 
 
 async def test_a_rtp_relay_plays_through_the_live_stream(upstream) -> None:

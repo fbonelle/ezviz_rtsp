@@ -383,8 +383,8 @@ class RtpToPs:
         """Drop the clear copy of the header some H.264 cameras send first.
 
         The C6N encrypts the whole NAL, header included, and puts the header in
-        front of it once more in the clear. The SPS tells: its second byte is the
-        profile, and 0x67, the SPS header itself, is no H.264 profile.
+        front of it once more in the clear. The SPS tells: its second byte is
+        the profile, and a repeated SPS header byte (0x67) is no H.264 profile.
         """
         if self.codec != "h264" or len(nal) < 2:
             return nal
