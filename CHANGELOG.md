@@ -3,6 +3,15 @@
 All notable changes to **Ezviz Cloud with Video** (`ezviz_rtsp`) are listed here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.3] — 2026-12-18
+
+### Fixed
+- The **Verification codes** form no longer uppercases every value: the case
+  of custom encryption keys is preserved, and only six-letter ASCII codes are
+  converted to capitals. A new **Custom encryption key (keep case)** option
+  covers custom keys that are themselves six letters (#9).
+- Updated the field hints and README to explain the new behavior (#9).
+
 ## [2.2.2] — 2026-12-14
 
 ### Fixed
