@@ -3,6 +3,17 @@
 All notable changes to **Ezviz Cloud with Video** (`ezviz_rtsp`) are listed here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.4] — 2026-12-18
+
+### Fixed
+- **Encrypted H.264 RTP cameras (C6N) now play.** With video encryption on,
+  the camera sends each NAL's header in the clear and then the whole NAL,
+  header included, encrypted, so after decryption every NAL started with two
+  header bytes (`67 67 4d…`) and ffmpeg decoded no frames while the log said
+  `streaming (h264, decrypted)`. The SPS now identifies the layout and the
+  extra header byte is dropped. Reported and fixed by
+  [Alessandro Bianco (@alebianco)](https://github.com/alebianco) in #8.
+
 ## [2.2.3] — 2026-12-18
 
 ### Fixed
