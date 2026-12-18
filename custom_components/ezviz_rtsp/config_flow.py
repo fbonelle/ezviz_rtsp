@@ -79,6 +79,9 @@ from .pyezvizapi.test_cam_rtsp import TestRTSPAuth
 
 # A form-only field: it is not stored, it just asks for a new token on save.
 CONF_ROTATE_TOKEN = "rotate_token"
+# A form-only field: it selects whether the entered code is a case-sensitive
+# custom encryption key instead of the six-letter verification code.
+CONF_CUSTOM_KEY = "custom_key"
 
 _LOGGER = logging.getLogger(__name__)
 DEFAULT_OPTIONS = {
@@ -548,7 +551,17 @@ class EzvizOptionsFlowHandler(OptionsFlowWithReload):
 
         if user_input is not None:
             serial = user_input[CONF_SERIAL]
-            code = user_input.get(CONF_CODE, "").strip().upper()
+            code = user_input.get(CONF_CODE, "").strip()
+            # The label's verification code is six capitals; a custom encryption
+            # key is case-sensitive and must be saved exactly as entered, even
+            # when a custom key happens to be six letters (hence the option).
+            if (
+                not user_input.get(CONF_CUSTOM_KEY)
+                and len(code) == 6
+                and code.isascii()
+                and code.isalpha()
+            ):
+                code = code.upper()
             if code:
                 codes[serial] = code
             else:
@@ -582,6 +595,7 @@ class EzvizOptionsFlowHandler(OptionsFlowWithReload):
                     probatio.Optional(CONF_CODE): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     ),
+                    probatio.Optional(CONF_CUSTOM_KEY, default=False): BooleanSelector(),
                 }
             ),
         )

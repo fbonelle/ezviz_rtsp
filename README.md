@@ -208,8 +208,10 @@ Everything below lives under **Configure** on the integration:
   enabled. For those the integration uses the camera's own key, fetched from the
   EZVIZ cloud the same way the app does; the code you type here (the six-letter
   code from the camera's label) is a fallback for an account or camera the cloud
-  will not hand it out for. Either way it decrypts the stream inside Home
-  Assistant and is never sent to a browser.
+  will not hand it out for. Custom encryption keys are stored with their case
+  intact: turn on the custom key option for a key that is itself six letters.
+  Either way it decrypts the stream inside Home Assistant and is never sent to a
+  browser.
 - **Maximum stream duration** — how long one battery-camera live stream may run
   before the integration stops it, in seconds (default **300**; `0` removes the
   cap). This is the safety net that keeps a battery camera from being left
@@ -620,7 +622,9 @@ belongs to.
 A verification code is only applied to cameras that actually encrypt video.
 Encrypted cameras use the key the EZVIZ cloud holds (the one the app uses); the
 code under **Configure → Verification codes** is the fallback for when the cloud
-will not give it up, so re-check it there if a picture is garbled.
+will not give it up, so re-check it there if a picture is garbled. A custom
+encryption key is case-sensitive: re-enter it exactly as set and turn on the
+custom key option, even if it is six letters.
 
 </details>
 

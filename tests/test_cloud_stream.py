@@ -926,6 +926,26 @@ async def test_options_codes_step_saves_and_removes() -> None:
     assert result["data"]["codes"] == {}
 
 
+async def test_options_codes_step_preserves_custom_key_case() -> None:
+    flow, _ = _options_flow({})
+    result = await flow.async_step_codes({"serial": "BK1", "code": " MyKey-123 "})
+    assert result["data"]["codes"] == {"BK1": "MyKey-123"}
+
+    # A six-letter custom key is preserved only when the custom key option is on;
+    # otherwise a six-letter value is treated as the label's verification code.
+    flow, _ = _options_flow({})
+    result = await flow.async_step_codes(
+        {"serial": "BK1", "code": " aBcDeF ", "custom_key": True}
+    )
+    assert result["data"]["codes"] == {"BK1": "aBcDeF"}
+
+    flow, _ = _options_flow({})
+    result = await flow.async_step_codes(
+        {"serial": "BK1", "code": " aBcDeF ", "custom_key": False}
+    )
+    assert result["data"]["codes"] == {"BK1": "ABCDEF"}
+
+
 async def test_options_menu_and_video_step() -> None:
     flow, _ = _options_flow({})
     menu = await flow.async_step_init()
