@@ -32,6 +32,10 @@ class EzvizStreamError(Exception):
     """The cloud live stream could not be opened or read."""
 
 
+class RtpVideoClockReset(EzvizStreamError):
+    """The video clock jumped backwards in an otherwise ordered RTP relay."""
+
+
 _IMKH_HEADER = 40  # EZVIZ prefixes the MPEG-PS stream with a 40-byte "IMKH" header.
 # MPEG-PS stream types in the program stream map.
 _CODECS = {0x1B: "h264", 0x24: "hevc"}
@@ -321,7 +325,14 @@ class RtpToPs:
             if self._code:
                 nal = self._single_header(self._decrypt_nal(nal))
             keyframe = _is_keyframe(nal, self.codec)
-            done.extend((pack, keyframe) for pack in self._muxer.video(packet.timestamp, nal))
+            try:
+                done.extend((pack, keyframe) for pack in self._muxer.video(packet.timestamp, nal))
+            except self._errors as err:
+                # The bundled muxer has no separate exception type for this case.
+                # Do not retry malformed payloads, audio errors or unrelated failures.
+                if str(err) != "Native RTP video clock reset or reordered access unit":
+                    raise
+                raise RtpVideoClockReset(str(err)) from err
         return done
 
     def _audio(self, packet: Any) -> list[tuple[bytes, bool]]:

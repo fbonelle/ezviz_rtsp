@@ -1384,3 +1384,100 @@ async def test_options_snapshots_form_shows_the_current_options() -> None:
     result = await flow.async_step_snapshots()
     assert result["type"] == "form"
     assert result["step_id"] == "snapshots"
+
+
+def test_late_video_and_duplicates_do_not_poison_next_picture() -> None:
+    relay = RtpToPs(None)
+    first = _rtp(_hevc(19), seq=65535, ts=90000)
+    assert relay.feed(first)
+    assert relay.feed(first) == []
+    assert relay.feed(_rtp(_hevc(1), seq=1, ts=96000))
+    assert relay.feed(_rtp(_hevc(1), seq=0, ts=93000)) == []
+    assert relay.feed(_rtp(_hevc(1), seq=2, ts=99000))
+
+
+def test_video_timestamp_wrap_is_not_a_reset() -> None:
+    relay = RtpToPs(None)
+    assert relay.feed(_rtp(_hevc(19), seq=8, ts=2**32 - 1500))
+    assert relay.feed(_rtp(_hevc(1), seq=9, ts=1500))
+
+
+def _clock_reset(upstream) -> None:
+    upstream.queue.put_nowait(_rtp(_hevc(1), seq=1, ts=90000))
+    upstream.queue.put_nowait(_rtp(_hevc(1), seq=2, ts=100))
+
+
+async def test_rtp_clock_reset_before_keyframe_reopens_once(upstream, monkeypatch) -> None:
+    monkeypatch.setattr(live, "RTP_RETRY_DELAY", 0)
+    stream = _stream()
+    _clock_reset(upstream)
+    upstream.queue.put_nowait(_rtp(_hevc(19), seq=1, ts=200))
+    frames = stream.frames()
+    try:
+        assert (await asyncio.wait_for(anext(frames), 2)).startswith(PACK[:4])
+        assert (upstream.opens, upstream.closed) == (2, 1)
+    finally:
+        await frames.aclose()
+        await stream.async_close()
+    assert upstream.closed == 2
+
+
+async def test_repeated_rtp_reset_keeps_cooldown(upstream, monkeypatch) -> None:
+    monkeypatch.setattr(live, "RTP_RETRY_DELAY", 0)
+    stream = _stream()
+    _clock_reset(upstream)
+    _clock_reset(upstream)
+    with pytest.raises(live.EzvizStreamError, match="clock reset"):
+        await asyncio.wait_for(anext(stream.frames()), 2)
+    with pytest.raises(EzvizCloudCooldownError):
+        await anext(stream.frames())
+    assert upstream.opens == upstream.closed == 2
+
+
+async def test_reset_after_keyframe_does_not_splice_two_streams(upstream) -> None:
+    stream = _stream()
+    frames = stream.frames()
+    upstream.queue.put_nowait(_rtp(_hevc(19), seq=1, ts=90000))
+    upstream.queue.put_nowait(_rtp(_hevc(1), seq=2, ts=100))
+    assert await anext(frames)
+    with pytest.raises(live.EzvizStreamError, match="clock reset"):
+        await asyncio.wait_for(anext(frames), 2)
+    assert upstream.opens == upstream.closed == 1
+
+
+async def test_two_readers_share_one_recovery(upstream, monkeypatch) -> None:
+    monkeypatch.setattr(live, "RTP_RETRY_DELAY", 0)
+    stream = _stream()
+    first, second = stream.frames(), stream.frames()
+    _clock_reset(upstream)
+    upstream.queue.put_nowait(_rtp(_hevc(19)))
+    try:
+        pair = asyncio.gather(anext(first), anext(second))
+        a, b = await asyncio.wait_for(pair, 2)
+        assert a == b
+        assert upstream.opens == 2
+    finally:
+        await first.aclose()
+        await second.aclose()
+        await stream.async_close()
+
+
+async def test_stop_while_retry_waits_for_sd_card(upstream, monkeypatch) -> None:
+    monkeypatch.setattr(live, "RTP_RETRY_DELAY", 0)
+    retry_waiting = asyncio.Event()
+
+    async def wait_for_camera(hass, serial):
+        if upstream.opens:
+            retry_waiting.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(live, "async_wait_for_camera", wait_for_camera)
+    stream = _stream()
+    _clock_reset(upstream)
+    pending = asyncio.create_task(anext(stream.frames(), None))
+    await asyncio.wait_for(retry_waiting.wait(), 2)
+    assert stream.waiting and upstream.closed == 1
+    assert await stream.async_stop()
+    assert await asyncio.wait_for(pending, 2) is None
+    assert not stream.waiting
+    assert upstream.opens == 1

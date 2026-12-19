@@ -31,6 +31,7 @@ from .cloud_stream import (
     LiveSource,
     PackSplitter,
     RtpToPs,
+    RtpVideoClockReset,
     async_iter_payloads,
     decrypt_packs,
 )
@@ -60,6 +61,7 @@ LINGER = 10
 # After an open that gave no video, refuse new opens for this long instead of
 # waking the camera again for every retry.
 COOLDOWN = 60
+RTP_RETRY_DELAY = 2
 # A battery camera must never be left streaming: even if a reader misbehaves
 # (a browser that forgot to stop), the cloud session is closed after this long.
 # It only applies to battery cameras; powered ones may stream as long as asked.
@@ -341,23 +343,20 @@ class LiveStream:
             for queue in self._readers:
                 queue.put_nowait(None)
 
-    async def _run(self) -> None:
-        """Play the VTM stream and hand each pack to every reader."""
-        self._video = closed = False
-        end: _Item = None
-        started = False
+    async def _wait_until_available(self) -> None:
+        """Wait for SD-card access to finish before opening a cloud connection."""
+        self.waiting = True
         try:
-            # A clip download or a day read holds the camera, and EZVIZ refuses a
-            # stream while the SD card is being read. Wait for it to finish (the
-            # card shows that it is waiting) instead of failing the live view.
-            self.waiting = True
-            try:
-                await async_wait_for_camera(self._hass, self.serial)
-            finally:
-                self.waiting = False
-            client = self._coordinator.ezviz_client
-            _LOGGER.debug("Opening the EZVIZ cloud stream of %s", self.serial)
-            source = LiveSource(client, self.serial, self.channel)
+            await async_wait_for_camera(self._hass, self.serial)
+        finally:
+            self.waiting = False
+
+    async def _relay(self) -> None:
+        """Read one session, closing the socket before any retry."""
+        client = self._coordinator.ezviz_client
+        _LOGGER.debug("Opening the EZVIZ cloud stream of %s", self.serial)
+        source = LiveSource(client, self.serial, self.channel)
+        async with contextlib.aclosing(async_iter_payloads(self._hass, source)) as payloads:
             # The key is resolved from the cloud once the camera is awake (the
             # first packet has arrived): a code entered under Configure that is
             # not the camera's key would otherwise garble every frame silently.
@@ -366,7 +365,7 @@ class LiveStream:
             # The transport is decided from the first body that arrives, because
             # the EZVIZ VTM stream can open with a service packet.
             packs: PackSplitter | RtpToPs | None = None
-            async for data in async_iter_payloads(self._hass, source):
+            async for data in payloads:
                 if packs is None:
                     from .pyezvizapi.streaming.cloud.protocol import (
                         StreamTransport,
@@ -402,15 +401,36 @@ class LiveStream:
                     ]
                 for pack, keyframe in batch:
                     self._broadcast((pack, keyframe))
-                    self._video = self._video or keyframe
-                    if keyframe and not started:
-                        started = True
+                    if keyframe and not self._video:
+                        self._video = True
                         _LOGGER.info(
                             "Live view of %s is streaming (%s%s)",
                             self.serial,
                             self.codec,
                             ", decrypted" if code else "",
                         )
+
+    async def _run(self) -> None:
+        """Play the VTM stream and hand each pack to every reader."""
+        self._video = closed = False
+        end: _Item = None
+        try:
+            await self._wait_until_available()
+            try:
+                await self._relay()
+            except RtpVideoClockReset:
+                # Readers discard everything before the first keyframe. Once
+                # playing, never splice a new time base into the current stream.
+                if self._video or not self._readers:
+                    raise
+                _LOGGER.debug("RTP clock reset before first keyframe; retrying once")
+                await asyncio.sleep(RTP_RETRY_DELAY)
+                if not self._readers:
+                    raise
+                await self._wait_until_available()
+                if not self._readers:
+                    raise
+                await self._relay()
         except EzvizStreamError as err:
             _LOGGER.warning("Live stream of %s failed: %s", self.serial, err)
             end = err
@@ -428,7 +448,7 @@ class LiveStream:
             if self._deadline is not None:
                 self._deadline.cancel()
                 self._deadline = None
-            if started:
+            if self._video:
                 _LOGGER.info("Live view of %s stopped", self.serial)
             if not self._video and not closed:
                 self._no_video()
